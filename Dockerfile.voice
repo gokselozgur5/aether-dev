@@ -1,0 +1,103 @@
+# AetherOS Voice Agent - Production Docker Image
+# Based on ROS 2 Jazzy with audio support
+
+FROM ros:jazzy-ros-base
+
+# Set environment variables
+ENV DEBIAN_FRONTEND=noninteractive
+ENV ROS_DISTRO=jazzy
+ENV WORKSPACE=/root/aether_ws
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    # Build tools
+    build-essential \
+    cmake \
+    git \
+    python3-pip \
+    python3-colcon-common-extensions \
+    python3-rosdep \
+    # Audio libraries
+    portaudio19-dev \
+    libportaudio2 \
+    alsa-utils \
+    pulseaudio \
+    pulseaudio-utils \
+    libpulse0 \
+    # Python audio processing
+    python3-numpy \
+    python3-scipy \
+    # Whisper dependencies
+    ffmpeg \
+    # Utilities
+    curl \
+    wget \
+    vim \
+    nano \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install PyTorch CPU-only first (from PyTorch index)
+RUN pip3 install --no-cache-dir --break-system-packages \
+    torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+
+# Install Whisper and AI dependencies from PyPI
+RUN pip3 install --no-cache-dir --break-system-packages \
+    openai-whisper \
+    openai \
+    gTTS \
+    pydub
+
+# Create workspace
+WORKDIR ${WORKSPACE}
+
+# Copy source code (only src and launch, not top-level package files)
+COPY src/ ${WORKSPACE}/src/
+COPY launch/ ${WORKSPACE}/launch/
+
+# Initialize rosdep
+RUN rosdep update && \
+    rosdep install --from-paths src --ignore-src -r -y
+
+# Build the workspace (correct dependency order)
+# 1. Build interfaces first (no dependencies)
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    colcon build --packages-select aether_interfaces --symlink-install \
+    --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+# 2. Build logger (depends on interfaces)
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    . install/setup.sh && \
+    colcon build --packages-select aether_logger --symlink-install \
+    --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+# 3. Build everything else (depends on interfaces and logger)
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    . install/setup.sh && \
+    colcon build --symlink-install \
+    --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+# Source the workspace in bashrc
+RUN echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> ~/.bashrc && \
+    echo "source ${WORKSPACE}/install/setup.bash" >> ~/.bashrc && \
+    echo "export ROS_DOMAIN_ID=42" >> ~/.bashrc && \
+    echo "export PULSE_SERVER=tcp:host.docker.internal:4713" >> ~/.bashrc
+
+# Create log directory
+RUN mkdir -p ${WORKSPACE}/log
+
+# Set up audio permissions (for host audio device access)
+RUN usermod -aG audio root
+
+# Copy entrypoint script
+COPY scripts/voice_entrypoint.sh /usr/local/bin/voice_entrypoint.sh
+RUN chmod +x /usr/local/bin/voice_entrypoint.sh
+
+# Expose ROS 2 DDS ports
+EXPOSE 7400-7500/udp
+EXPOSE 7400-7500/tcp
+
+# Set entrypoint
+ENTRYPOINT ["/usr/local/bin/voice_entrypoint.sh"]
+
+# Default command
+CMD ["/bin/bash", "-c", "ros2 launch aether_os aether_voice_whisper.launch.py"]

@@ -1,0 +1,164 @@
+version: '3.8'
+
+services:
+  # Logger service - centralized logging
+  aether_logger:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    container_name: aether_logger
+    hostname: aether-logger
+    networks:
+      - aether_net
+    volumes:
+      - ./log:/root/aether_ws/log
+    environment:
+      - ROS_DOMAIN_ID=42
+      - ROS_LOCALHOST_ONLY=0
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+               source /root/aether_ws/install/setup.bash &&
+               ros2 run aether_logger aether_logger_node
+                 --ros-args
+                 -p min_log_level:=DEBUG
+                 -p enable_file_logging:=true
+                 -p log_directory:=/root/aether_ws/log
+                 -p enable_color:=true"
+    restart: unless-stopped
+
+  # Voice input service - audio capture and Whisper transcription
+  aether_voice:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    container_name: aether_voice
+    hostname: aether-voice
+    networks:
+      - aether_net
+    volumes:
+      - ./log:/root/aether_ws/log
+      - ./src/aether_voice/scripts:/root/aether_ws/install/aether_voice/lib/aether_voice
+    environment:
+      - ROS_DOMAIN_ID=42
+      - ROS_LOCALHOST_ONLY=0
+      - PULSE_SERVER=tcp:host.docker.internal:4713  # macOS PulseAudio TCP
+      - PULSE_COOKIE=/tmp/pulse-cookie
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # macOS Docker Desktop support
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+               source /root/aether_ws/install/setup.bash &&
+               ros2 run aether_voice aether_voice_whisper_node --ros-args -p whisper_model:=base -p sample_rate:=16000 -p channels:=1 -p enable_audio_capture:=true -p voice_topic:=/voice_text -p auto_restart:=true -p max_restart_attempts:=3"
+    depends_on:
+      - aether_logger
+    restart: unless-stopped
+
+  # Command parser service - NLP parsing
+  aether_parser:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    container_name: aether_parser
+    hostname: aether-parser
+    networks:
+      - aether_net
+    volumes:
+      - ./log:/root/aether_ws/log
+    environment:
+      - ROS_DOMAIN_ID=42
+      - ROS_LOCALHOST_ONLY=0
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+               source /root/aether_ws/install/setup.bash &&
+               ros2 run aether_gpt_parser aether_gpt_command_parser"
+    depends_on:
+      - aether_logger
+      - aether_voice
+    restart: unless-stopped
+
+  # GPT Agent service - AI intelligence
+  aether_gpt_agent:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    container_name: aether_gpt_agent
+    hostname: aether-gpt-agent
+    networks:
+      - aether_net
+    volumes:
+      - ./log:/root/aether_ws/log
+    environment:
+      - ROS_DOMAIN_ID=42
+      - ROS_LOCALHOST_ONLY=0
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - CHATGPT_ACCESS_TOKEN=${CHATGPT_ACCESS_TOKEN}
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+               source /root/aether_ws/install/setup.bash &&
+               ros2 run aether_gpt_agent aether_gpt_agent_node.py"
+    depends_on:
+      - aether_logger
+      - aether_voice
+    restart: unless-stopped
+
+  # TTS service - voice output
+  aether_tts:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    container_name: aether_tts
+    hostname: aether-tts
+    networks:
+      - aether_net
+    volumes:
+      - ./log:/root/aether_ws/log
+    environment:
+      - ROS_DOMAIN_ID=42
+      - ROS_LOCALHOST_ONLY=0
+      - PULSE_SERVER=tcp:host.docker.internal:4713
+      - PULSE_COOKIE=/tmp/pulse-cookie
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+               source /root/aether_ws/install/setup.bash &&
+               ros2 run aether_tts aether_tts_node.py"
+    depends_on:
+      - aether_logger
+      - aether_gpt_agent
+    restart: unless-stopped
+
+  # Action dispatcher service - command routing
+  aether_dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice
+    container_name: aether_dispatcher
+    hostname: aether-dispatcher
+    networks:
+      - aether_net
+    volumes:
+      - ./log:/root/aether_ws/log
+    environment:
+      - ROS_DOMAIN_ID=42
+      - ROS_LOCALHOST_ONLY=0
+    command: >
+      bash -c "source /opt/ros/jazzy/setup.bash &&
+               source /root/aether_ws/install/setup.bash &&
+               ros2 run aether_action_dispatcher aether_action_dispatcher"
+    depends_on:
+      - aether_logger
+      - aether_parser
+    restart: unless-stopped
+
+networks:
+  aether_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  aether_logs:
+    driver: local
